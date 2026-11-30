@@ -18,6 +18,8 @@ btn.TextColor3 = Color3.new(1, 1, 1)
 btn.Font = Enum.Font.GothamBold  
 btn.TextSize = 18  
 btn.Text = "Helicopter: OFF"  
+btn.AutoButtonColor = false  
+btn.Active = true  
 btn.Parent = gui  
 Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 10)
 
@@ -69,30 +71,54 @@ local function toggle()
 	if active then stop() else start() end  
 end
 
+-- drag / tap  
 local dragging = false  
 local dragStart, startPos  
-local moved = 0
+local moved = 0  
+local SLOP = 6
+
+local function insideButton(pos)  
+	local ap, as = btn.AbsolutePosition, btn.AbsoluteSize  
+	return pos.X >= ap.X and pos.X <= ap.X + as.X  
+		and pos.Y >= ap.Y and pos.Y <= ap.Y + as.Y  
+end
 
 btn.InputBegan:Connect(function(input)  
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then  
+	if input.UserInputType == Enum.UserInputType.MouseButton1  
+	or input.UserInputType == Enum.UserInputType.Touch then  
 		dragging = true  
 		moved = 0  
 		dragStart = input.Position  
 		startPos = btn.Position  
-		input.Changed:Connect(function()  
-			if input.UserInputState == Enum.UserInputState.End then  
-				dragging = false  
-				if moved < 6 then toggle() end  
-			end  
-		end)  
 	end  
 end)
 
 UIS.InputChanged:Connect(function(input)  
-	if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then  
-		local delta = input.Position - dragStart  
-		moved = math.max(moved, delta.Magnitude)  
-		btn.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)  
+	if not dragging then return end  
+	if input.UserInputType ~= Enum.UserInputType.MouseMovement  
+	and input.UserInputType ~= Enum.UserInputType.Touch then return end
+
+	local delta = input.Position - dragStart  
+	moved = math.max(moved, delta.Magnitude)
+
+	if moved >= SLOP then  
+		btn.Position = UDim2.new(  
+			startPos.X.Scale, startPos.X.Offset + delta.X,  
+			startPos.Y.Scale, startPos.Y.Offset + delta.Y  
+		)  
+	end  
+end)
+
+UIS.InputEnded:Connect(function(input)  
+	if not dragging then return end  
+	if input.UserInputType ~= Enum.UserInputType.MouseButton1  
+	and input.UserInputType ~= Enum.UserInputType.Touch then return end
+
+	dragging = false
+
+	-- only a tap if it started on the button, barely moved, and ended on it  
+	if moved < SLOP and insideButton(input.Position) then  
+		toggle()  
 	end  
 end)
 
