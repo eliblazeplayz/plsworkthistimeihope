@@ -1,101 +1,99 @@
-local btn = { x = 300, y = 420, w = 200, h = 70 }
+local Players = game:GetService("Players")  
+local UIS = game:GetService("UserInputService")  
+local RunService = game:GetService("RunService")
 
-local flying = false
-local lift = 0          -- current height above the base position
-local spin = 0          -- body spin angle (degrees)
-local spinSpeed = 0     -- degrees per second
-local rotor = 0         -- rotor blade angle (degrees)
+local player = Players.LocalPlayer  
+local gui = Instance.new("ScreenGui")  
+gui.Name = "HeliGui"  
+gui.ResetOnSpawn = false  
+gui.IgnoreGuiInset = true  
+gui.DisplayOrder = 2147483647  
+gui.Parent = player:WaitForChild("PlayerGui")
 
-local dragging = false
-local moved = false
-local pressX, pressY = 0, 0
-local grabX, grabY = 0, 0
+local btn = Instance.new("TextButton")  
+btn.Size = UDim2.fromOffset(160, 50)  
+btn.Position = UDim2.new(0, 20, 0.5, 0)  
+btn.BackgroundColor3 = Color3.fromRGB(40, 40, 40)  
+btn.TextColor3 = Color3.new(1, 1, 1)  
+btn.Font = Enum.Font.GothamBold  
+btn.TextSize = 18  
+btn.Text = "Helicopter: OFF"  
+btn.Parent = gui  
+Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 10)
 
-local function inside(x, y, b)
-    return x >= b.x and x <= b.x + b.w and y >= b.y and y <= b.y + b.h
+local active = false  
+local conn, bodyPos, bodyAng, humanoid, root
+
+local function stop()  
+	active = false  
+	if conn then conn:Disconnect() conn = nil end  
+	if bodyPos then bodyPos:Destroy() bodyPos = nil end  
+	if bodyAng then bodyAng:Destroy() bodyAng = nil end  
+	if humanoid then humanoid.PlatformStand = false end  
+	btn.Text = "Helicopter: OFF"  
 end
 
-function love.load()
-    love.window.setTitle("Helicopter Button")
-    love.window.setMode(800, 600)
-    font = love.graphics.newFont(24)
+local function start()  
+	local char = player.Character  
+	if not char then return end  
+	root = char:FindFirstChild("HumanoidRootPart")  
+	humanoid = char:FindFirstChildOfClass("Humanoid")  
+	if not root or not humanoid then return end
+
+	active = true  
+	humanoid.PlatformStand = true  
+	local base = root.Position  
+	local rise = 0
+
+	bodyPos = Instance.new("BodyPosition")  
+	bodyPos.MaxForce = Vector3.new(math.huge, math.huge, math.huge)  
+	bodyPos.P = 5000  
+	bodyPos.D = 500  
+	bodyPos.Position = base  
+	bodyPos.Parent = root
+
+	bodyAng = Instance.new("BodyAngularVelocity")  
+	bodyAng.MaxTorque = Vector3.new(0, math.huge, 0)  
+	bodyAng.AngularVelocity = Vector3.new(0, 25, 0)  
+	bodyAng.Parent = root
+
+	conn = RunService.Heartbeat:Connect(function(dt)  
+		rise = math.min(rise + dt * 8, 15)  
+		bodyPos.Position = base + Vector3.new(0, rise, 0)  
+	end)
+
+	btn.Text = "Helicopter: ON"  
 end
 
-function love.mousepressed(x, y, button)
-    if button == 1 and inside(x, y, btn) then
-        dragging = true
-        moved = false
-        pressX, pressY = x, y
-        grabX, grabY = x - btn.x, y - btn.y
-    end
+local function toggle()  
+	if active then stop() else start() end  
 end
 
-function love.mousemoved(x, y)
-    if dragging then
-        if math.abs(x - pressX) > 5 or math.abs(y - pressY) > 5 then
-            moved = true
-        end
-        if moved then
-            btn.x = math.max(0, math.min(800 - btn.w, x - grabX))
-            btn.y = math.max(0, math.min(600 - btn.h, y - grabY))
-        end
-    end
-end
+local dragging = false  
+local dragStart, startPos  
+local moved = 0
 
-function love.mousereleased(x, y, button)
-    if button == 1 and dragging then
-        dragging = false
-        if not moved then
-            flying = not flying
-        end
-    end
-end
+btn.InputBegan:Connect(function(input)  
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then  
+		dragging = true  
+		moved = 0  
+		dragStart = input.Position  
+		startPos = btn.Position  
+		input.Changed:Connect(function()  
+			if input.UserInputState == Enum.UserInputState.End then  
+				dragging = false  
+				if moved < 6 then toggle() end  
+			end  
+		end)  
+	end  
+end)
 
-function love.update(dt)
-    local targetSpin = flying and 1080 or 0
-    spinSpeed = spinSpeed + (targetSpin - spinSpeed) * math.min(dt * 2, 1)
-    spin = (spin + spinSpeed * dt) % 360
+UIS.InputChanged:Connect(function(input)  
+	if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then  
+		local delta = input.Position - dragStart  
+		moved = math.max(moved, delta.Magnitude)  
+		btn.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)  
+	end  
+end)
 
-    local targetLift = flying and 200 or 0
-    lift = lift + (targetLift - lift) * math.min(dt * 1.5, 1)
-
-    rotor = (rotor + (flying and 1500 or 300) * dt) % 360
-end
-
-function love.draw()
-    love.graphics.setBackgroundColor(0.5, 0.8, 1)
-
-    local cx = btn.x + btn.w / 2
-    local cy = btn.y - lift + btn.h / 2
-
-    -- Rotor blades (drawn unflipped, above the button)
-    if lift > 1 or flying then
-        love.graphics.push()
-        love.graphics.translate(cx, btn.y - lift - 15)
-        love.graphics.rotate(math.rad(rotor))
-        love.graphics.setColor(0.1, 0.1, 0.1)
-        love.graphics.setLineWidth(6)
-        love.graphics.line(-130, 0, 130, 0)
-        love.graphics.line(0, -10, 0, 10)
-        love.graphics.pop()
-    end
-
-    -- Spinning button body
-    love.graphics.push()
-    love.graphics.translate(cx, cy)
-    love.graphics.scale(math.cos(math.rad(spin)), 1)
-
-    love.graphics.setColor(0.2, 0.5, 0.2)
-    love.graphics.rectangle("fill", -btn.w / 2, -btn.h / 2, btn.w, btn.h, 12, 12)
-
-    love.graphics.pop()
-
-    -- Label (unflipped, always readable)
-    love.graphics.setFont(font)
-    love.graphics.setColor(1, 1, 1)
-    local label = flying and "Land" or "Fly!"
-    local tw = font:getWidth(label)
-    local th = font:getHeight()
-    love.graphics.print(label, cx - tw / 2, cy - th / 2)
-    love.graphics.setColor(1, 1, 1)
-end
+player.CharacterAdded:Connect(stop)  
