@@ -1,272 +1,101 @@
--- Single Pure-Server Script for Workspace (RunContext = Legacy)
-local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
+local btn = { x = 300, y = 420, w = 200, h = 70 }
 
-local activePlayers = {}
+local flying = false
+local lift = 0          -- current height above the base position
+local spin = 0          -- body spin angle (degrees)
+local spinSpeed = 0     -- degrees per second
+local rotor = 0         -- rotor blade angle (degrees)
 
-local function setArmPose(character, active, data)
-	local rightShoulder = character:FindFirstChild("RightShoulder", true) or character:FindFirstChild("Right Shoulder", true)
-	local leftShoulder = character:FindFirstChild("LeftShoulder", true) or character:FindFirstChild("Left Shoulder", true)
+local dragging = false
+local moved = false
+local pressX, pressY = 0, 0
+local grabX, grabY = 0, 0
 
-	if rightShoulder and leftShoulder then
-		if active then
-			data.origRightC0 = rightShoulder.C0
-			data.origLeftC0 = leftShoulder.C0
-
-			rightShoulder.Transform = CFrame.new()
-			leftShoulder.Transform = CFrame.new()
-
-			rightShoulder.C0 = data.origRightC0 * CFrame.Angles(0, 0, math.rad(90))
-			leftShoulder.C0 = data.origLeftC0 * CFrame.Angles(0, 0, math.rad(-90))
-		else
-			if data.origRightC0 then rightShoulder.C0 = data.origRightC0 end
-			if data.origLeftC0 then leftShoulder.C0 = data.origLeftC0 end
-		end
-	end
+local function inside(x, y, b)
+    return x >= b.x and x <= b.x + b.w and y >= b.y and y <= b.y + b.h
 end
 
-local function cleanupPlayer(player)
-	local data = activePlayers[player]
-	if not data then return end
-
-	local character = player.Character
-	if character then
-		local rootPart = character:FindFirstChild("HumanoidRootPart")
-		if rootPart and rootPart:CanSetNetworkOwnership() then
-			rootPart:SetNetworkOwner(player)
-		end
-
-		local humanoid = character:FindFirstChildOfClass("Humanoid")
-		if humanoid then
-			humanoid.AutoRotate = true
-			humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
-		end
-		setArmPose(character, false, data)
-	end
-
-	if data.linearVel then data.linearVel:Destroy() end
-	if data.alignOrient then data.alignOrient:Destroy() end
-	if data.attachment then data.attachment:Destroy() end
-
-	if data.toggleBtn then
-		data.toggleBtn.Text = "Helicopter: OFF"
-		data.toggleBtn.BackgroundColor3 = Color3.fromRGB(231, 76, 60)
-	end
-
-	activePlayers[player] = nil
+function love.load()
+    love.window.setTitle("Helicopter Button")
+    love.window.setMode(800, 600)
+    font = love.graphics.newFont(24)
 end
 
-local function toggleHelicopter(player, toggleBtn)
-	if activePlayers[player] then
-		cleanupPlayer(player)
-		return
-	end
-
-	local character = player.Character
-	if not character then return end
-
-	local rootPart = character:FindFirstChild("HumanoidRootPart")
-	local humanoid = character:FindFirstChildOfClass("Humanoid")
-	if not rootPart or not humanoid then return end
-
-	local data = {
-		toggleBtn = toggleBtn,
-		currentYaw = 0,
-		origRightC0 = nil,
-		origLeftC0 = nil,
-		velX = 0,
-		velY = 0,
-		velZ = 0,
-	}
-
-	-- CRITICAL FIX: Give Server physics ownership so Client doesn't freeze the character
-	if rootPart:CanSetNetworkOwnership() then
-		rootPart:SetNetworkOwner(nil)
-	end
-
-	humanoid.AutoRotate = false
-	humanoid:ChangeState(Enum.HumanoidStateType.Physics)
-	setArmPose(character, true, data)
-
-	-- Lift 3 studs off the ground so feet don't get stuck
-	rootPart.CFrame = rootPart.CFrame + Vector3.new(0, 3, 0)
-	local _, y, _ = rootPart.CFrame:ToEulerAnglesYXZ()
-	data.currentYaw = y
-
-	local attachment = Instance.new("Attachment")
-	attachment.Name = "HeliAttachment"
-	attachment.Parent = rootPart
-	data.attachment = attachment
-
-	local alignOrient = Instance.new("AlignOrientation")
-	alignOrient.Mode = Enum.OrientationAlignmentMode.OneAttachment
-	alignOrient.Attachment0 = attachment
-	alignOrient.RigidityEnabled = true
-	alignOrient.CFrame = CFrame.Angles(0, data.currentYaw, 0)
-	alignOrient.Parent = rootPart
-	data.alignOrient = alignOrient
-
-	local linearVel = Instance.new("LinearVelocity")
-	linearVel.Attachment0 = attachment
-	linearVel.ForceLimitsEnabled = false
-	linearVel.VectorVelocity = Vector3.zero
-	linearVel.Parent = rootPart
-	data.linearVel = linearVel
-
-	toggleBtn.Text = "Helicopter: ON"
-	toggleBtn.BackgroundColor3 = Color3.fromRGB(46, 204, 113)
-
-	activePlayers[player] = data
+function love.mousepressed(x, y, button)
+    if button == 1 and inside(x, y, btn) then
+        dragging = true
+        moved = false
+        pressX, pressY = x, y
+        grabX, grabY = x - btn.x, y - btn.y
+    end
 end
 
--- Server Physics Loop
-RunService.Heartbeat:Connect(function(dt)
-	for player, data in pairs(activePlayers) do
-		local character = player.Character
-		local rootPart = character and character:FindFirstChild("HumanoidRootPart")
-
-		if not rootPart or not data.linearVel or not data.alignOrient then
-			cleanupPlayer(player)
-			continue
-		end
-
-		-- Spin upright around Y axis
-		data.currentYaw = (data.currentYaw + 25 * dt) % (math.pi * 2)
-		data.alignOrient.CFrame = CFrame.Angles(0, data.currentYaw, 0)
-
-		-- Lock R15 joints in T-pose
-		for _, motor in ipairs(character:GetDescendants()) do
-			if motor:IsA("Motor6D") then
-				motor.Transform = CFrame.new()
-			end
-		end
-
-		data.linearVel.VectorVelocity = Vector3.new(data.velX, data.velY, data.velZ)
-	end
-end)
-
--- Build Draggable UI (Uses MouseButton1Click so every button works 100% on Server)
-local function buildGuiForPlayer(player)
-	player.CharacterAdded:Connect(function()
-		cleanupPlayer(player)
-	end)
-
-	local playerGui = player:WaitForChild("PlayerGui")
-	if playerGui:FindFirstChild("HelicopterGui") then return end
-
-	local screenGui = Instance.new("ScreenGui")
-	screenGui.Name = "HelicopterGui"
-	screenGui.ResetOnSpawn = false
-	screenGui.Parent = playerGui
-
-	local mainFrame = Instance.new("Frame")
-	mainFrame.Name = "MainFrame"
-	mainFrame.Size = UDim2.new(0, 230, 0, 185)
-	mainFrame.Position = UDim2.new(0.5, -115, 0.7, 0)
-	mainFrame.BackgroundColor3 = Color3.fromRGB(35, 35, 40)
-	mainFrame.BorderSizePixel = 0
-	mainFrame.Parent = screenGui
-
-	local frameCorner = Instance.new("UICorner")
-	frameCorner.CornerRadius = UDim.new(0, 10)
-	frameCorner.Parent = mainFrame
-
-	local dragDetector = Instance.new("UIDragDetector")
-	dragDetector.Parent = mainFrame
-
-	local topBar = Instance.new("TextLabel")
-	topBar.Name = "TopBar"
-	topBar.Size = UDim2.new(1, 0, 0, 26)
-	topBar.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
-	topBar.TextColor3 = Color3.fromRGB(200, 200, 200)
-	topBar.Font = Enum.Font.GothamBold
-	topBar.TextSize = 12
-	topBar.Text = "  ☰  HELI CONTROLS (CLICK TO FLY)"
-	topBar.TextXAlignment = Enum.TextXAlignment.Left
-	topBar.Parent = mainFrame
-
-	local topCorner = Instance.new("UICorner")
-	topCorner.CornerRadius = UDim.new(0, 10)
-	topCorner.Parent = topBar
-
-	local toggleBtn = Instance.new("TextButton")
-	toggleBtn.Name = "ToggleButton"
-	toggleBtn.Size = UDim2.new(0, 210, 0, 36)
-	toggleBtn.Position = UDim2.new(0.5, -105, 0, 32)
-	toggleBtn.BackgroundColor3 = Color3.fromRGB(231, 76, 60)
-	toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-	toggleBtn.Font = Enum.Font.GothamBold
-	toggleBtn.TextSize = 15
-	toggleBtn.Text = "Helicopter: OFF"
-	toggleBtn.Parent = mainFrame
-
-	local btnCorner = Instance.new("UICorner")
-	btnCorner.CornerRadius = UDim.new(0, 8)
-	btnCorner.Parent = toggleBtn
-
-	toggleBtn.MouseButton1Click:Connect(function()
-		toggleHelicopter(player, toggleBtn)
-	end)
-
-	-- Click-to-toggle directional cruise buttons (works reliably on Server scripts!)
-	local buttons = {}
-	local function resetButtonColors()
-		for _, btn in ipairs(buttons) do
-			btn.BackgroundColor3 = Color3.fromRGB(55, 55, 65)
-		end
-	end
-
-	local function makeFlightBtn(text, pos, size, vx, vy, vz, isStop)
-		local b = Instance.new("TextButton")
-		b.Size = size
-		b.Position = pos
-		b.BackgroundColor3 = isStop and Color3.fromRGB(180, 60, 60) or Color3.fromRGB(55, 55, 65)
-		b.TextColor3 = Color3.fromRGB(255, 255, 255)
-		b.Font = Enum.Font.GothamBold
-		b.TextSize = 12
-		b.Text = text
-		b.Parent = mainFrame
-
-		local c = Instance.new("UICorner")
-		c.CornerRadius = UDim.new(0, 6)
-		c.Parent = b
-
-		if not isStop then
-			table.insert(buttons, b)
-		end
-
-		b.MouseButton1Click:Connect(function()
-			local data = activePlayers[player]
-			if not data then return end
-
-			resetButtonColors()
-			if isStop then
-				data.velX = 0
-				data.velY = 0
-				data.velZ = 0
-			else
-				data.velX = vx
-				data.velY = vy
-				data.velZ = vz
-				b.BackgroundColor3 = Color3.fromRGB(52, 152, 219)
-			end
-		end)
-	end
-
-	-- Directional Cruise Pad (Click any direction to fly that way, HOVER to stop)
-	makeFlightBtn("▲ NORTH", UDim2.new(0, 52,  0, 76),  UDim2.new(0, 62, 0, 32),  0,   0, -35, false)
-	makeFlightBtn("◄ WEST",  UDim2.new(0, 8,   0, 112), UDim2.new(0, 48, 0, 32), -35,  0,  0,  false)
-	makeFlightBtn("HOVER",   UDim2.new(0, 60,  0, 112), UDim2.new(0, 46, 0, 32),  0,   0,  0,  true)
-	makeFlightBtn("EAST ►",  UDim2.new(0, 110, 0, 112), UDim2.new(0, 48, 0, 32),  35,  0,  0,  false)
-	makeFlightBtn("▼ SOUTH", UDim2.new(0, 52,  0, 148), UDim2.new(0, 62, 0, 32),  0,   0,  35, false)
-
-	makeFlightBtn("UP ▲",    UDim2.new(0, 166, 0, 76),  UDim2.new(0, 56, 0, 48),  0,  25,  0,  false)
-	makeFlightBtn("DN ▼",    UDim2.new(0, 166, 0, 130), UDim2.new(0, 56, 0, 48),  0, -25,  0,  false)
+function love.mousemoved(x, y)
+    if dragging then
+        if math.abs(x - pressX) > 5 or math.abs(y - pressY) > 5 then
+            moved = true
+        end
+        if moved then
+            btn.x = math.max(0, math.min(800 - btn.w, x - grabX))
+            btn.y = math.max(0, math.min(600 - btn.h, y - grabY))
+        end
+    end
 end
 
-Players.PlayerAdded:Connect(buildGuiForPlayer)
-Players.PlayerRemoving:Connect(cleanupPlayer)
+function love.mousereleased(x, y, button)
+    if button == 1 and dragging then
+        dragging = false
+        if not moved then
+            flying = not flying
+        end
+    end
+end
 
-for _, player in ipairs(Players:GetPlayers()) do
-	task.spawn(buildGuiForPlayer, player)
+function love.update(dt)
+    local targetSpin = flying and 1080 or 0
+    spinSpeed = spinSpeed + (targetSpin - spinSpeed) * math.min(dt * 2, 1)
+    spin = (spin + spinSpeed * dt) % 360
+
+    local targetLift = flying and 200 or 0
+    lift = lift + (targetLift - lift) * math.min(dt * 1.5, 1)
+
+    rotor = (rotor + (flying and 1500 or 300) * dt) % 360
+end
+
+function love.draw()
+    love.graphics.setBackgroundColor(0.5, 0.8, 1)
+
+    local cx = btn.x + btn.w / 2
+    local cy = btn.y - lift + btn.h / 2
+
+    -- Rotor blades (drawn unflipped, above the button)
+    if lift > 1 or flying then
+        love.graphics.push()
+        love.graphics.translate(cx, btn.y - lift - 15)
+        love.graphics.rotate(math.rad(rotor))
+        love.graphics.setColor(0.1, 0.1, 0.1)
+        love.graphics.setLineWidth(6)
+        love.graphics.line(-130, 0, 130, 0)
+        love.graphics.line(0, -10, 0, 10)
+        love.graphics.pop()
+    end
+
+    -- Spinning button body
+    love.graphics.push()
+    love.graphics.translate(cx, cy)
+    love.graphics.scale(math.cos(math.rad(spin)), 1)
+
+    love.graphics.setColor(0.2, 0.5, 0.2)
+    love.graphics.rectangle("fill", -btn.w / 2, -btn.h / 2, btn.w, btn.h, 12, 12)
+
+    love.graphics.pop()
+
+    -- Label (unflipped, always readable)
+    love.graphics.setFont(font)
+    love.graphics.setColor(1, 1, 1)
+    local label = flying and "Land" or "Fly!"
+    local tw = font:getWidth(label)
+    local th = font:getHeight()
+    love.graphics.print(label, cx - tw / 2, cy - th / 2)
+    love.graphics.setColor(1, 1, 1)
 end
