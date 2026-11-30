@@ -1,0 +1,256 @@
+-- Single Pure-Server Script for Workspace (RunContext = Legacy)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+
+local activePlayers = {}
+
+local function setArmPose(character, active, data)
+	local rightShoulder = character:FindFirstChild("RightShoulder", true) or character:FindFirstChild("Right Shoulder", true)
+	local leftShoulder = character:FindFirstChild("LeftShoulder", true) or character:FindFirstChild("Left Shoulder", true)
+
+	if rightShoulder and leftShoulder then
+		if active then
+			data.origRightC0 = rightShoulder.C0
+			data.origLeftC0 = leftShoulder.C0
+
+			rightShoulder.Transform = CFrame.new()
+			leftShoulder.Transform = CFrame.new()
+
+			rightShoulder.C0 = data.origRightC0 * CFrame.Angles(0, 0, math.rad(90))
+			leftShoulder.C0 = data.origLeftC0 * CFrame.Angles(0, 0, math.rad(-90))
+		else
+			if data.origRightC0 then rightShoulder.C0 = data.origRightC0 end
+			if data.origLeftC0 then leftShoulder.C0 = data.origLeftC0 end
+		end
+	end
+end
+
+local function cleanupPlayer(player)
+	local data = activePlayers[player]
+	if not data then return end
+
+	local character = player.Character
+	if character then
+		local humanoid = character:FindFirstChildOfClass("Humanoid")
+		if humanoid then
+			humanoid.AutoRotate = true
+			humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+		end
+		setArmPose(character, false, data)
+	end
+
+	if data.linearVel then data.linearVel:Destroy() end
+	if data.alignOrient then data.alignOrient:Destroy() end
+	if data.attachment then data.attachment:Destroy() end
+
+	if data.toggleBtn then
+		data.toggleBtn.Text = "Helicopter: OFF"
+		data.toggleBtn.BackgroundColor3 = Color3.fromRGB(231, 76, 60)
+	end
+
+	activePlayers[player] = nil
+end
+
+local function toggleHelicopter(player, toggleBtn)
+	if activePlayers[player] then
+		cleanupPlayer(player)
+		return
+	end
+
+	local character = player.Character
+	if not character then return end
+
+	local rootPart = character:FindFirstChild("HumanoidRootPart")
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	if not rootPart or not humanoid then return end
+
+	local data = {
+		toggleBtn = toggleBtn,
+		currentYaw = 0,
+		origRightC0 = nil,
+		origLeftC0 = nil,
+		dir = { F = 0, B = 0, L = 0, R = 0, U = 0, D = 0 },
+	}
+
+	humanoid.AutoRotate = false
+	humanoid:ChangeState(Enum.HumanoidStateType.Physics)
+	setArmPose(character, true, data)
+
+	-- Lift slightly off the floor so feet don't snag
+	rootPart.CFrame = rootPart.CFrame + Vector3.new(0, 2.5, 0)
+	local _, y, _ = rootPart.CFrame:ToEulerAnglesYXZ()
+	data.currentYaw = y
+
+	local attachment = Instance.new("Attachment")
+	attachment.Name = "HeliAttachment"
+	attachment.Parent = rootPart
+	data.attachment = attachment
+
+	local alignOrient = Instance.new("AlignOrientation")
+	alignOrient.Mode = Enum.OrientationAlignmentMode.OneAttachment
+	alignOrient.Attachment0 = attachment
+	alignOrient.RigidityEnabled = true
+	alignOrient.CFrame = CFrame.Angles(0, data.currentYaw, 0)
+	alignOrient.Parent = rootPart
+	data.alignOrient = alignOrient
+
+	local linearVel = Instance.new("LinearVelocity")
+	linearVel.Attachment0 = attachment
+	linearVel.ForceLimitsEnabled = false
+	linearVel.VectorVelocity = Vector3.zero
+	linearVel.Parent = rootPart
+	data.linearVel = linearVel
+
+	toggleBtn.Text = "Helicopter: ON"
+	toggleBtn.BackgroundColor3 = Color3.fromRGB(46, 204, 113)
+
+	activePlayers[player] = data
+end
+
+-- Physics & R15 T-Pose Lock Loop
+RunService.Heartbeat:Connect(function(dt)
+	for player, data in pairs(activePlayers) do
+		local character = player.Character
+		local rootPart = character and character:FindFirstChild("HumanoidRootPart")
+
+		if not rootPart or not data.linearVel or not data.alignOrient then
+			cleanupPlayer(player)
+			continue
+		end
+
+		-- Spin upright around Y axis
+		data.currentYaw = (data.currentYaw + 25 * dt) % (math.pi * 2)
+		data.alignOrient.CFrame = CFrame.Angles(0, data.currentYaw, 0)
+
+		-- Keep R15 joints locked in T-pose
+		for _, motor in ipairs(character:GetDescendants()) do
+			if motor:IsA("Motor6D") then
+				motor.Transform = CFrame.new()
+			end
+		end
+
+		-- Compute velocity from held control buttons
+		local moveX = (data.dir.R - data.dir.L) * 35
+		local moveY = (data.dir.U - data.dir.D) * 25
+		local moveZ = (data.dir.B - data.dir.F) * 35
+
+		data.linearVel.VectorVelocity = Vector3.new(moveX, moveY, moveZ)
+	end
+end)
+
+-- Build Draggable UI with Built-in Flight Pad (100% Server-Side)
+local function buildGuiForPlayer(player)
+	player.CharacterAdded:Connect(function()
+		cleanupPlayer(player)
+	end)
+
+	local playerGui = player:WaitForChild("PlayerGui")
+	if playerGui:FindFirstChild("HelicopterGui") then return end
+
+	local screenGui = Instance.new("ScreenGui")
+	screenGui.Name = "HelicopterGui"
+	screenGui.ResetOnSpawn = false
+	screenGui.Parent = playerGui
+
+	local mainFrame = Instance.new("Frame")
+	mainFrame.Name = "MainFrame"
+	mainFrame.Size = UDim2.new(0, 220, 0, 175)
+	mainFrame.Position = UDim2.new(0.5, -110, 0.72, 0)
+	mainFrame.BackgroundColor3 = Color3.fromRGB(35, 35, 40)
+	mainFrame.BorderSizePixel = 0
+	mainFrame.Parent = screenGui
+
+	local frameCorner = Instance.new("UICorner")
+	frameCorner.CornerRadius = UDim.new(0, 10)
+	frameCorner.Parent = mainFrame
+
+	-- Native Studio Draggable Handle (works with zero LocalScripts)
+	local dragDetector = Instance.new("UIDragDetector")
+	dragDetector.Parent = mainFrame
+
+	local topBar = Instance.new("TextLabel")
+	topBar.Name = "TopBar"
+	topBar.Size = UDim2.new(1, 0, 0, 26)
+	topBar.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
+	topBar.TextColor3 = Color3.fromRGB(200, 200, 200)
+	topBar.Font = Enum.Font.GothamBold
+	topBar.TextSize = 13
+	topBar.Text = "  ☰  HELI CONTROLS (DRAG)"
+	topBar.TextXAlignment = Enum.TextXAlignment.Left
+	topBar.Parent = mainFrame
+
+	local topCorner = Instance.new("UICorner")
+	topCorner.CornerRadius = UDim.new(0, 10)
+	topCorner.Parent = topBar
+
+	local toggleBtn = Instance.new("TextButton")
+	toggleBtn.Name = "ToggleButton"
+	toggleBtn.Size = UDim2.new(0, 200, 0, 38)
+	toggleBtn.Position = UDim2.new(0.5, -100, 0, 32)
+	toggleBtn.BackgroundColor3 = Color3.fromRGB(231, 76, 60)
+	toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	toggleBtn.Font = Enum.Font.GothamBold
+	toggleBtn.TextSize = 15
+	toggleBtn.Text = "Helicopter: OFF"
+	toggleBtn.Parent = mainFrame
+
+	local btnCorner = Instance.new("UICorner")
+	btnCorner.CornerRadius = UDim.new(0, 8)
+	btnCorner.Parent = toggleBtn
+
+	toggleBtn.MouseButton1Click:Connect(function()
+		toggleHelicopter(player, toggleBtn)
+	end)
+
+	-- Helper to create hold-to-fly directional buttons
+	local function makeDirButton(text, key, pos, size)
+		local b = Instance.new("TextButton")
+		b.Size = size
+		b.Position = pos
+		b.BackgroundColor3 = Color3.fromRGB(55, 55, 65)
+		b.TextColor3 = Color3.fromRGB(255, 255, 255)
+		b.Font = Enum.Font.GothamBold
+		b.TextSize = 13
+		b.Text = text
+		b.Parent = mainFrame
+
+		local c = Instance.new("UICorner")
+		c.CornerRadius = UDim.new(0, 6)
+		c.Parent = b
+
+		b.MouseButton1Down:Connect(function()
+			local data = activePlayers[player]
+			if data then
+				data.dir[key] = 1
+				b.BackgroundColor3 = Color3.fromRGB(52, 152, 219)
+			end
+		end)
+
+		local function release()
+			local data = activePlayers[player]
+			if data then
+				data.dir[key] = 0
+			end
+			b.BackgroundColor3 = Color3.fromRGB(55, 55, 65)
+		end
+
+		b.MouseButton1Up:Connect(release)
+		b.MouseLeave:Connect(release)
+	end
+
+	-- Directional Flight Pad (Works on PC & Mobile)
+	makeDirButton("▲ FWD", "F", UDim2.new(0, 52, 0, 78), UDim2.new(0, 54, 0, 40))
+	makeDirButton("◄ L",   "L", UDim2.new(0, 10, 0, 124), UDim2.new(0, 44, 0, 40))
+	makeDirButton("▼ BCK", "B", UDim2.new(0, 58, 0, 124), UDim2.new(0, 44, 0, 40))
+	makeDirButton("R ►",   "R", UDim2.new(0, 106, 0, 124), UDim2.new(0, 44, 0, 40))
+
+	makeDirButton("UP ▲",  "U", UDim2.new(0, 158, 0, 78), UDim2.new(0, 52, 0, 40))
+	makeDirButton("DN ▼",  "D", UDim2.new(0, 158, 0, 124), UDim2.new(0, 52, 0, 40))
+end
+
+Players.PlayerAdded:Connect(buildGuiForPlayer)
+Players.PlayerRemoving:Connect(cleanupPlayer)
+
+for _, player in ipairs(Players:GetPlayers()) do
+	task.spawn(buildGuiForPlayer, player)
+end
