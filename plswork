@@ -31,6 +31,11 @@ local function cleanupPlayer(player)
 
 	local character = player.Character
 	if character then
+		local rootPart = character:FindFirstChild("HumanoidRootPart")
+		if rootPart and rootPart:CanSetNetworkOwnership() then
+			rootPart:SetNetworkOwner(player)
+		end
+
 		local humanoid = character:FindFirstChildOfClass("Humanoid")
 		if humanoid then
 			humanoid.AutoRotate = true
@@ -69,15 +74,22 @@ local function toggleHelicopter(player, toggleBtn)
 		currentYaw = 0,
 		origRightC0 = nil,
 		origLeftC0 = nil,
-		dir = { F = 0, B = 0, L = 0, R = 0, U = 0, D = 0 },
+		velX = 0,
+		velY = 0,
+		velZ = 0,
 	}
+
+	-- CRITICAL FIX: Give Server physics ownership so Client doesn't freeze the character
+	if rootPart:CanSetNetworkOwnership() then
+		rootPart:SetNetworkOwner(nil)
+	end
 
 	humanoid.AutoRotate = false
 	humanoid:ChangeState(Enum.HumanoidStateType.Physics)
 	setArmPose(character, true, data)
 
-	-- Lift slightly off the floor so feet don't snag
-	rootPart.CFrame = rootPart.CFrame + Vector3.new(0, 2.5, 0)
+	-- Lift 3 studs off the ground so feet don't get stuck
+	rootPart.CFrame = rootPart.CFrame + Vector3.new(0, 3, 0)
 	local _, y, _ = rootPart.CFrame:ToEulerAnglesYXZ()
 	data.currentYaw = y
 
@@ -107,7 +119,7 @@ local function toggleHelicopter(player, toggleBtn)
 	activePlayers[player] = data
 end
 
--- Physics & R15 T-Pose Lock Loop
+-- Server Physics Loop
 RunService.Heartbeat:Connect(function(dt)
 	for player, data in pairs(activePlayers) do
 		local character = player.Character
@@ -122,23 +134,18 @@ RunService.Heartbeat:Connect(function(dt)
 		data.currentYaw = (data.currentYaw + 25 * dt) % (math.pi * 2)
 		data.alignOrient.CFrame = CFrame.Angles(0, data.currentYaw, 0)
 
-		-- Keep R15 joints locked in T-pose
+		-- Lock R15 joints in T-pose
 		for _, motor in ipairs(character:GetDescendants()) do
 			if motor:IsA("Motor6D") then
 				motor.Transform = CFrame.new()
 			end
 		end
 
-		-- Compute velocity from held control buttons
-		local moveX = (data.dir.R - data.dir.L) * 35
-		local moveY = (data.dir.U - data.dir.D) * 25
-		local moveZ = (data.dir.B - data.dir.F) * 35
-
-		data.linearVel.VectorVelocity = Vector3.new(moveX, moveY, moveZ)
+		data.linearVel.VectorVelocity = Vector3.new(data.velX, data.velY, data.velZ)
 	end
 end)
 
--- Build Draggable UI with Built-in Flight Pad (100% Server-Side)
+-- Build Draggable UI (Uses MouseButton1Click so every button works 100% on Server)
 local function buildGuiForPlayer(player)
 	player.CharacterAdded:Connect(function()
 		cleanupPlayer(player)
@@ -154,8 +161,8 @@ local function buildGuiForPlayer(player)
 
 	local mainFrame = Instance.new("Frame")
 	mainFrame.Name = "MainFrame"
-	mainFrame.Size = UDim2.new(0, 220, 0, 175)
-	mainFrame.Position = UDim2.new(0.5, -110, 0.72, 0)
+	mainFrame.Size = UDim2.new(0, 230, 0, 185)
+	mainFrame.Position = UDim2.new(0.5, -115, 0.7, 0)
 	mainFrame.BackgroundColor3 = Color3.fromRGB(35, 35, 40)
 	mainFrame.BorderSizePixel = 0
 	mainFrame.Parent = screenGui
@@ -164,7 +171,6 @@ local function buildGuiForPlayer(player)
 	frameCorner.CornerRadius = UDim.new(0, 10)
 	frameCorner.Parent = mainFrame
 
-	-- Native Studio Draggable Handle (works with zero LocalScripts)
 	local dragDetector = Instance.new("UIDragDetector")
 	dragDetector.Parent = mainFrame
 
@@ -174,8 +180,8 @@ local function buildGuiForPlayer(player)
 	topBar.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
 	topBar.TextColor3 = Color3.fromRGB(200, 200, 200)
 	topBar.Font = Enum.Font.GothamBold
-	topBar.TextSize = 13
-	topBar.Text = "  ☰  HELI CONTROLS (DRAG)"
+	topBar.TextSize = 12
+	topBar.Text = "  ☰  HELI CONTROLS (CLICK TO FLY)"
 	topBar.TextXAlignment = Enum.TextXAlignment.Left
 	topBar.Parent = mainFrame
 
@@ -185,8 +191,8 @@ local function buildGuiForPlayer(player)
 
 	local toggleBtn = Instance.new("TextButton")
 	toggleBtn.Name = "ToggleButton"
-	toggleBtn.Size = UDim2.new(0, 200, 0, 38)
-	toggleBtn.Position = UDim2.new(0.5, -100, 0, 32)
+	toggleBtn.Size = UDim2.new(0, 210, 0, 36)
+	toggleBtn.Position = UDim2.new(0.5, -105, 0, 32)
 	toggleBtn.BackgroundColor3 = Color3.fromRGB(231, 76, 60)
 	toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 	toggleBtn.Font = Enum.Font.GothamBold
@@ -202,15 +208,22 @@ local function buildGuiForPlayer(player)
 		toggleHelicopter(player, toggleBtn)
 	end)
 
-	-- Helper to create hold-to-fly directional buttons
-	local function makeDirButton(text, key, pos, size)
+	-- Click-to-toggle directional cruise buttons (works reliably on Server scripts!)
+	local buttons = {}
+	local function resetButtonColors()
+		for _, btn in ipairs(buttons) do
+			btn.BackgroundColor3 = Color3.fromRGB(55, 55, 65)
+		end
+	end
+
+	local function makeFlightBtn(text, pos, size, vx, vy, vz, isStop)
 		local b = Instance.new("TextButton")
 		b.Size = size
 		b.Position = pos
-		b.BackgroundColor3 = Color3.fromRGB(55, 55, 65)
+		b.BackgroundColor3 = isStop and Color3.fromRGB(180, 60, 60) or Color3.fromRGB(55, 55, 65)
 		b.TextColor3 = Color3.fromRGB(255, 255, 255)
 		b.Font = Enum.Font.GothamBold
-		b.TextSize = 13
+		b.TextSize = 12
 		b.Text = text
 		b.Parent = mainFrame
 
@@ -218,34 +231,37 @@ local function buildGuiForPlayer(player)
 		c.CornerRadius = UDim.new(0, 6)
 		c.Parent = b
 
-		b.MouseButton1Down:Connect(function()
+		if not isStop then
+			table.insert(buttons, b)
+		end
+
+		b.MouseButton1Click:Connect(function()
 			local data = activePlayers[player]
-			if data then
-				data.dir[key] = 1
+			if not data then return end
+
+			resetButtonColors()
+			if isStop then
+				data.velX = 0
+				data.velY = 0
+				data.velZ = 0
+			else
+				data.velX = vx
+				data.velY = vy
+				data.velZ = vz
 				b.BackgroundColor3 = Color3.fromRGB(52, 152, 219)
 			end
 		end)
-
-		local function release()
-			local data = activePlayers[player]
-			if data then
-				data.dir[key] = 0
-			end
-			b.BackgroundColor3 = Color3.fromRGB(55, 55, 65)
-		end
-
-		b.MouseButton1Up:Connect(release)
-		b.MouseLeave:Connect(release)
 	end
 
-	-- Directional Flight Pad (Works on PC & Mobile)
-	makeDirButton("▲ FWD", "F", UDim2.new(0, 52, 0, 78), UDim2.new(0, 54, 0, 40))
-	makeDirButton("◄ L",   "L", UDim2.new(0, 10, 0, 124), UDim2.new(0, 44, 0, 40))
-	makeDirButton("▼ BCK", "B", UDim2.new(0, 58, 0, 124), UDim2.new(0, 44, 0, 40))
-	makeDirButton("R ►",   "R", UDim2.new(0, 106, 0, 124), UDim2.new(0, 44, 0, 40))
+	-- Directional Cruise Pad (Click any direction to fly that way, HOVER to stop)
+	makeFlightBtn("▲ NORTH", UDim2.new(0, 52,  0, 76),  UDim2.new(0, 62, 0, 32),  0,   0, -35, false)
+	makeFlightBtn("◄ WEST",  UDim2.new(0, 8,   0, 112), UDim2.new(0, 48, 0, 32), -35,  0,  0,  false)
+	makeFlightBtn("HOVER",   UDim2.new(0, 60,  0, 112), UDim2.new(0, 46, 0, 32),  0,   0,  0,  true)
+	makeFlightBtn("EAST ►",  UDim2.new(0, 110, 0, 112), UDim2.new(0, 48, 0, 32),  35,  0,  0,  false)
+	makeFlightBtn("▼ SOUTH", UDim2.new(0, 52,  0, 148), UDim2.new(0, 62, 0, 32),  0,   0,  35, false)
 
-	makeDirButton("UP ▲",  "U", UDim2.new(0, 158, 0, 78), UDim2.new(0, 52, 0, 40))
-	makeDirButton("DN ▼",  "D", UDim2.new(0, 158, 0, 124), UDim2.new(0, 52, 0, 40))
+	makeFlightBtn("UP ▲",    UDim2.new(0, 166, 0, 76),  UDim2.new(0, 56, 0, 48),  0,  25,  0,  false)
+	makeFlightBtn("DN ▼",    UDim2.new(0, 166, 0, 130), UDim2.new(0, 56, 0, 48),  0, -25,  0,  false)
 end
 
 Players.PlayerAdded:Connect(buildGuiForPlayer)
