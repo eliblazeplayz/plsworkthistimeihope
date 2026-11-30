@@ -71,6 +71,14 @@ local function toggle()
 	if active then stop() else start() end  
 end
 
+-- Toggle with the ` (Backquote) key
+UIS.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then return end
+	if input.KeyCode == Enum.KeyCode.Backquote then
+		toggle()
+	end
+end)
+
 -- drag / tap  
 local dragging = false  
 local dragStart, startPos  
@@ -122,4 +130,4 @@ UIS.InputEnded:Connect(function(input)
 	end  
 end)
 
-player.CharacterAdded:Connect(stop)  
+player.CharacterAdded:Connect(stop)
